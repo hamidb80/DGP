@@ -5,6 +5,8 @@ import numpy
 
 def get_dataset(dataset_name, seed):
     train_data, train_target = fetch_data(dataset_name, return_X_y=True, local_cache_dir='./datasets')
+    train_target = train_target.copy()
+    train_data = train_data.copy()
     train_data = z_score_norm(train_data)
     numpy.random.seed(seed)
     state = numpy.random.get_state()

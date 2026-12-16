@@ -1,16 +1,18 @@
-import numpy as np
-import sklearn.metrics
-from deap import gp, creator, base, tools
 import numpy
 import math
 import sys
 from inspect import isclass
 import operator
 import multiprocessing
-import const_gpbase as gpbase
-from constant_optimizer import make_const_optimizer
 from functools import partial
 import random
+
+import numpy as np
+import sklearn.metrics
+from deap import gp, creator, base, tools
+
+import const_gpbase as gpbase
+from constant_optimizer import make_const_optimizer
 
 TAG = 'const_parallelgp'
 
@@ -46,16 +48,12 @@ def _optim_const(package):
             f = gp.compile(indi, primitiveset)
             preds = []
             for i in range(len(train_y)):
-                try:
-                    pred = f(*train_X[i])
-                except:
-                    pred = 0.
+                try: pred = f(*train_X[i])
+                except: pred = 0.
                 preds.append(pred)
             preds = np.asarray(preds)
-            if np.isfinite(preds).all():
-                return -1 / (1 + np.mean((train_y - preds) ** 2))
-            else:
-                return 0
+            if np.isfinite(preds).all(): return -1 / (1 + np.mean((train_y - preds) ** 2))
+            else: return 0
 
         x0 = np.asarray(consts)
         optimized_const = const_opt(obj, x0)
@@ -95,9 +93,7 @@ class GP(object):
         creator.create('Individual', gp.PrimitiveTree, fitness=creator.FitnessMin)
 
         self.num_primitives = sum(len(funcs) for funcs in self.pset.primitives.values())
-
         self.num_terminals = len(self.pset.terminals)
-
         self.pset_size = self.num_primitives + self.num_terminals
 
         def initIterate(container, generator, idx_lst, init_values):
@@ -161,28 +157,17 @@ class GP(object):
         for individual in self.hof:
             idx_lst = []
             for node_id in range(len(individual)):
-                if 'ARG' in individual[node_id].name:
-                    idx_lst.append([node_id, 'x' + individual[node_id].name[3:]])
-                elif individual[node_id].name == 'add':
-                    idx_lst.append([node_id, '+'])
-                elif individual[node_id].name == 'sub':
-                    idx_lst.append([node_id, '-'])
-                elif individual[node_id].name == 'mul':
-                    idx_lst.append([node_id, '*'])
-                elif individual[node_id].name == 'div':
-                    idx_lst.append([node_id, '/'])
-                elif individual[node_id].name == 'sin':
-                    idx_lst.append([node_id, 'sin'])
-                elif individual[node_id].name == 'cos':
-                    idx_lst.append([node_id, 'cos'])
-                elif individual[node_id].name == 'exp':
-                    idx_lst.append([node_id, 'exp'])
-                elif individual[node_id].name == 'log':
-                    idx_lst.append([node_id, 'log'])
-                elif individual[node_id].name == 'rand101':
-                    idx_lst.append([node_id, str(individual[node_id].value)])
-                else:
-                    idx_lst.append([node_id, individual[node_id].name])
+                if 'ARG' in individual[node_id].name:idx_lst.append([node_id, 'x' + individual[node_id].name[3:]])
+                elif individual[node_id].name == 'add':idx_lst.append([node_id, '+'])
+                elif individual[node_id].name == 'sub':idx_lst.append([node_id, '-'])
+                elif individual[node_id].name == 'mul':idx_lst.append([node_id, '*'])
+                elif individual[node_id].name == 'div':idx_lst.append([node_id, '/'])
+                elif individual[node_id].name == 'sin':idx_lst.append([node_id, 'sin'])
+                elif individual[node_id].name == 'cos':idx_lst.append([node_id, 'cos'])
+                elif individual[node_id].name == 'exp':idx_lst.append([node_id, 'exp'])
+                elif individual[node_id].name == 'log':idx_lst.append([node_id, 'log'])
+                elif individual[node_id].name == 'rand101':idx_lst.append([node_id, str(individual[node_id].value)])
+                else:idx_lst.append([node_id, individual[node_id].name])
             trees.append(idx_lst)
             r2_scores.append(self.compute_r2_score(individual, train_data, train_target))
 
@@ -201,14 +186,10 @@ class GP(object):
                     if getattr(term, "name", None) == "rand101":
                         if init_values is not None:
                             if probs_random == True:
-                                if random.random() < 0.8:
-                                    term.value = init_values[rand101_counter]
-                                else:
-                                    term.value = generate_rounded_uniform(-1, 1, 6)
-                            else:
-                                term.value = init_values[rand101_counter]
-                        else:
-                            term.value = generate_rounded_uniform(-1, 1, 6)
+                                if random.random() < 0.8: term.value = init_values[rand101_counter]
+                                else: term.value = generate_rounded_uniform(-1, 1, 6)
+                            else:                         term.value = init_values[rand101_counter]
+                        else:                             term.value = generate_rounded_uniform(-1, 1, 6)
                         rand101_counter += 1
                     expr.append(term)
                 elif node_type > self.num_primitives - 1 and node_type < self.n_arity + self.num_primitives:
@@ -262,6 +243,9 @@ class GP(object):
         return r2_score
 
     def evaluate_from_strexpr(self, idx_lst, init_values, inputs, outputs):
+        """
+        are you kidding me?
+        """
         deap_expr_list = self.genfromtree(self.pset, idx_lst, init_values, None, False)
         deap_tree = gp.PrimitiveTree(deap_expr_list)
         func = self.toolbox.compile(expr=deap_tree)
@@ -299,10 +283,8 @@ class GP(object):
                 f = gp.compile(indi, primitiveset)
                 preds = []
                 for i in range(len(train_y)):
-                    try:
-                        pred = f(*train_X[i])
-                    except:
-                        pred = 0.
+                    try: pred = f(*train_X[i])
+                    except: pred = 0.
                     preds.append(pred)
                 preds = np.asarray(preds)
                 if np.isfinite(preds).all():
@@ -317,28 +299,20 @@ class GP(object):
                 indi[i].name = str(const)
                 indi[i].value = const
 
-        for node_id in range(len(individual)):
-            if 'ARG' in individual[node_id].name:
-                idx_lst.append([node_id, 'x' + individual[node_id].name[3:]])
-            elif individual[node_id].name == 'add':
-                idx_lst.append([node_id, '+'])
-            elif individual[node_id].name == 'sub':
-                idx_lst.append([node_id, '-'])
-            elif individual[node_id].name == 'mul':
-                idx_lst.append([node_id, '*'])
-            elif individual[node_id].name == 'div':
-                idx_lst.append([node_id, '/'])
-            elif individual[node_id].name == 'sin':
-                idx_lst.append([node_id, 'sin'])
-            elif individual[node_id].name == 'cos':
-                idx_lst.append([node_id, 'cos'])
-            elif individual[node_id].name == 'exp':
-                idx_lst.append([node_id, 'exp'])
-            elif individual[node_id].name == 'log':
-                idx_lst.append([node_id, 'log'])
-            elif individual[node_id].name == 'rand101':
-                idx_lst.append([node_id, str(individual[node_id].value)])
-            else:
-                idx_lst.append([node_id, individual[node_id].name])
+        # for node_id in range(len(individual)):
+        #     """
+        #     WTF?
+        #     """
+        #     if 'ARG' in individual[node_id].name:idx_lst.append([node_id, 'x' + individual[node_id].name[3:]])
+        #     elif individual[node_id].name == 'add':idx_lst.append([node_id, '+'])
+        #     elif individual[node_id].name == 'sub':idx_lst.append([node_id, '-'])
+        #     elif individual[node_id].name == 'mul':idx_lst.append([node_id, '*'])
+        #     elif individual[node_id].name == 'div':idx_lst.append([node_id, '/'])
+        #     elif individual[node_id].name == 'sin':idx_lst.append([node_id, 'sin'])
+        #     elif individual[node_id].name == 'cos':idx_lst.append([node_id, 'cos'])
+        #     elif individual[node_id].name == 'exp':idx_lst.append([node_id, 'exp'])
+        #     elif individual[node_id].name == 'log':idx_lst.append([node_id, 'log'])
+        #     elif individual[node_id].name == 'rand101':idx_lst.append([node_id, str(individual[node_id].value)])
+        #     else:idx_lst.append([node_id, individual[node_id].name])
 
         return idx_lst

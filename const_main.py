@@ -1,11 +1,12 @@
 import time
 import warnings
-from const_inference_utils import optimize_with_gradient, diversification, compute_r2_score, compute_r2_score_with_strexpr, optimize_const_value
-from dataloader import get_dataset, getDLBCL
-from const_parallelgp import GP
 import random
 import re
 import time
+
+from const_inference_utils import optimize_with_gradient, diversification, compute_r2_score, compute_r2_score_with_strexpr, optimize_const_value
+from dataloader import get_dataset, getDLBCL
+from const_parallelgp import GP
 
 TAG = 'const_main'
 
@@ -20,18 +21,18 @@ def train(start_expr, num_gen, num_epoch, train_d, train_t, test_d, test_t, num_
     primitive_lst_op = unary_ops + binary_ops
 
     def generate_expr(depth=0, max_depth=2):
-        if depth >= max_depth:
+        if depth >= max_depth: 
             return random.choice(variables)
-
-        op = random.choice(primitive_lst_op)
-        
-        if op in binary_ops:
-            left = generate_expr(depth + 1, max_depth)
-            right = generate_expr(depth + 1, max_depth)
-            return f"({left} {op} {right})"
-        else:  # unary op
-            operand = generate_expr(depth + 1, max_depth)
-            return f"{op}({operand})"
+        else:
+            op = random.choice(primitive_lst_op)
+            
+            if op in binary_ops:
+                left = generate_expr(depth + 1, max_depth)
+                right = generate_expr(depth + 1, max_depth)
+                return f"({left} {op} {right})"
+            else:  # unary op
+                operand = generate_expr(depth + 1, max_depth)
+                return f"{op}({operand})"
     
     start_expr = [generate_expr() for _ in range(20)]
 
@@ -46,12 +47,12 @@ def train(start_expr, num_gen, num_epoch, train_d, train_t, test_d, test_t, num_
     for gen in range(num_gen):
         expr_lst = []
         print('current_set', current_set)
-        if gen == 0:
+        if gen == 0: 
             exprs_num = 500
         else:
             exprs_num = 400
             aux_expr = [generate_expr() for _ in range(2)]
-            for expr in aux_expr:
+            for expr in aux_expr: 
                 current_set.add(expr)
 
         begin_gd_time = time.time()
@@ -119,8 +120,7 @@ def training_with_time_limit(max_iters, initial_exprlst, max_gen, max_epoch, dat
         test_data = X[slice:]
         test_target = y[slice:]
         start_time = time.time()
-        train(initial_exprlst, max_gen, max_epoch, train_data, train_target, test_data, test_target, num_fea,
-              primitive_lst)
+        train(initial_exprlst, max_gen, max_epoch, train_data, train_target, test_data, test_target, num_fea, primitive_lst)
         end_time = time.time()
         print('Search Time:', end_time - start_time)
 

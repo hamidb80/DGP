@@ -1,6 +1,6 @@
 from torch.autograd import Variable
 from const_operations import *
-from const_TreefromExpr import BinOp, Num
+from const_TreefromExpr import Func, Num
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.nn.init as init
@@ -17,7 +17,7 @@ def find_by_id(tree, id):
         if tree.nodeID == id:
             return tree
         else:
-            if type(tree) == BinOp:
+            if type(tree) == Func:
                 if find_by_id(tree.left, id) is not None:
                     return find_by_id(tree.left, id)
                 else:
@@ -74,7 +74,7 @@ class GPNN(nn.Module):
             node_weight = normalized_node_mat[node_id]
             weight_matrix = self.weight_matrix[node_id]
 
-            if isinstance(node, BinOp):
+            if isinstance(node, Func):
                 if node.node_type == 0:
                     val = 0.
                     for i in range(self.n_arity):
