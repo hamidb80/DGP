@@ -351,13 +351,13 @@ if __name__ == "__main__":
     ]
 
     # multi-dimensional
-    n_samples, n_features = 2000, 10
-    X = torch.empty(n_samples, n_features).uniform_(-2, 2)   # torch.rand-like
-    y = X[:, 0] ** 2 + X[:, 3] * X[:, 7] + torch.sin(X[:, 5])
+    # n_samples, n_features = 2000, 10
+    # X = torch.empty(n_samples, n_features).uniform_(-2, 2)   # torch.rand-like
+    # y = X[:, 0] ** 2 + X[:, 3] * X[:, 7] + torch.sin(X[:, 5])
 
     # single-dimensional
-    # X = torch.linspace(-10, 10, 2000)
-    # y = torch.sin(x) ** 2 + x ** 5 + x
+    X = torch.linspace(-10, 10, 2000)
+    y = torch.sin(X) ** 2 + X ** 5 + X
 
 
     # ---- (b) search from scratch (DGP loop) ----
