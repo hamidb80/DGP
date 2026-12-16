@@ -358,6 +358,8 @@ if __name__ == "__main__":
     # single-dimensional
     X = torch.linspace(-10, 10, 2000)
     y = torch.sin(X) ** 2 + X ** 5 + X
+    # XXX x⁵ - x³·sin²(x) VS exact
+
 
 
     # ---- (b) search from scratch (DGP loop) ----
@@ -383,5 +385,3 @@ if __name__ == "__main__":
 
     print(model.sympy())          # best equation
     print(model.equations[["complexity", "loss", "equation"]])
-
-    # XXX fuck you can't even fight with PySR sucker
