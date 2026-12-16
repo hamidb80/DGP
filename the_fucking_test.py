@@ -360,8 +360,6 @@ if __name__ == "__main__":
     y = torch.sin(X) ** 2 + X ** 5 + X
     # XXX x⁵ - x³·sin²(x) VS exact
 
-
-
     # ---- (b) search from scratch (DGP loop) ----
     print("\n=== search from scratch ===")
     mse, expression = search_expressions(primitives, X, y, n_nodes=15, rounds=50, epochs_per_round=200, n_samples=1000)
