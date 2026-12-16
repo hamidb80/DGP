@@ -359,6 +359,11 @@ if __name__ == "__main__":
     X = torch.linspace(-10, 10, 2000)
     y = torch.sin(X) ** 2 + X ** 5 + X
     # XXX x⁵ - x³·sin²(x) VS exact
+    # reason: On [-10, 10]: x⁵ ranges up to 100000; sin² ≤ 1; x ≤ 10.
+    #          MSE is computed on raw values, so the x⁵ term contributes ~10⁸ to the sum of squares, 
+    #          sin² contributes ~2000 — a factor of ~50,000. 
+    #          The gradient w.r.t. the sin branch is ~10⁻⁵ of the gradient w.r.t. the x⁵ branch. 
+    #          The model spends all its capacity fitting x⁵ and ignores sin² entirely
 
     # ---- (b) search from scratch (DGP loop) ----
     print("\n=== search from scratch ===")
