@@ -350,18 +350,26 @@ if __name__ == "__main__":
         Primitive("sin", 1, torch.sin),
     ]
 
-    x = torch.linspace(-10, 10, 2000)
-    y = torch.sin(x) ** 2 + x ** 5 + x
+    # multi-dimensional
+    n_samples, n_features = 2000, 10
+    X = torch.empty(n_samples, n_features).uniform_(-2, 2)   # torch.rand-like
+    y = X[:, 0] ** 2 + X[:, 3] * X[:, 7] + torch.sin(X[:, 5])
+
+    # single-dimensional
+    # X = torch.linspace(-10, 10, 2000)
+    # y = torch.sin(x) ** 2 + x ** 5 + x
+
 
     # ---- (b) search from scratch (DGP loop) ----
     print("\n=== search from scratch ===")
-    mse, expression = search_expressions(primitives, x, y, n_nodes=15, rounds=50, epochs_per_round=200, n_samples=1000)
+    mse, expression = search_expressions(primitives, X, y, n_nodes=15, rounds=50, epochs_per_round=200, n_samples=1000)
     print("BEST:", mse, expression)
 
     # ------------------------------------------
-
-    x = x.detach().cpu().numpy().reshape(-1, 1)
-    y = y.detach().cpu().numpy()
+    
+    y_np = y.detach().cpu().numpy()
+    X_np = X.detach().cpu().numpy()
+    if X_np.ndim == 1: X_np = X_np.reshape(-1, 1)
 
     model = PySRRegressor(
         niterations=100,
@@ -371,7 +379,7 @@ if __name__ == "__main__":
         model_selection="best",
         progress=True,
     )
-    model.fit(x, y)
+    model.fit(X_np, y_np)
 
     print(model.sympy())          # best equation
     print(model.equations[["complexity", "loss", "equation"]])
