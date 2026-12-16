@@ -29,8 +29,8 @@ class GPNN(nn.Module):
         self.idx_lst = idx_lst
         self.primitive_lst = primitive_lst
 
-        self.op_list_binary = [Add(), Sub(), Mul(), SafeDiv()]
-        self.op_list_unary  = [Sin(), Cos(), Exp(), Log()]
+        self.op_list_binary = [Add(), Sub(), Mul()] #, SafeDiv()]
+        self.op_list_unary  = [Sin() ]#, Cos(), Exp(), Log()]
         self.op_list = self.op_list_binary + self.op_list_unary
         self.binary_op_len = len(self.op_list_binary)
         self.unary_op_len  = len(self.op_list_unary)

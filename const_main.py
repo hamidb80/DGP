@@ -13,13 +13,13 @@ pattern = re.compile(r'(?<![A-Za-z0-9_])-?\d+(?:\.\d+)?(?![A-Za-z0-9_])')
 def normalize(expr: str) -> str:
     return pattern.sub('rand101', expr)
 
-def train(start_expr, num_gen, num_epoch, train_d, train_t, test_d, test_t, num_fea, primitive_lst):
+def train(start_expr, num_gen, num_epoch, train_d, train_t, test_d, test_t, num_fea, primitive_lst, initial_samples=50):
     variables = [f"x{i}" for i in range(num_fea)]
-    unary_ops = ['sin', 'cos', 'log', 'exp']
-    binary_ops = ['+', '-', '*', '/']
+    unary_ops = ['sin'] # , 'cos', 'log', 'exp']
+    binary_ops = ['+', '-', '*'] # , '/']
     primitive_lst_op = unary_ops + binary_ops
 
-    def generate_expr(depth=0, max_depth=2):
+    def generate_expr(depth=0, max_depth=3):
         if depth >= max_depth:
             return random.choice(variables)
 
@@ -33,7 +33,7 @@ def train(start_expr, num_gen, num_epoch, train_d, train_t, test_d, test_t, num_
             operand = generate_expr(depth + 1, max_depth)
             return f"{op}({operand})"
     
-    start_expr = [generate_expr() for _ in range(20)]
+    start_expr = [generate_expr() for _ in range(initial_samples)]
 
     best_individual = None
     best_expr = ['x1', -100]
@@ -57,6 +57,7 @@ def train(start_expr, num_gen, num_epoch, train_d, train_t, test_d, test_t, num_
         begin_gd_time = time.time()
         print(TAG, 'gradient optimize begin time:', time.asctime(time.localtime(begin_gd_time)))
         new_expr = optimize_with_gradient(current_set, num_epoch, train_d, train_t, num_fea, primitive_lst.copy(), exprs_num)
+        print(current_set)
         expr_lst.extend(new_expr)
         total_gd_time = time.time() - begin_gd_time
         print(TAG, f"Gradient Optimize Time={total_gd_time:.2f}s")
@@ -106,10 +107,19 @@ def train(start_expr, num_gen, num_epoch, train_d, train_t, test_d, test_t, num_
 
 
 def training_with_time_limit(max_iters, initial_exprlst, max_gen, max_epoch, dataset_name):
+    import torch
     for i in range(max_iters):
         print('-------------------------turn{}--------------------'.format(i))
-        primitive_lst = ['+', '-', '*', '/', 'sin', 'cos', 'exp', 'log']
-        X, y, num_points, num_fea = get_dataset(dataset_name, seed=32)
+        # primitive_lst = ['+', '-', '*', '/', 'sin', 'cos', 'exp', 'log']
+        # X, y, num_points, num_fea = get_dataset(dataset_name, seed=32)
+        primitive_lst = ['+', '-', '*', 'sin'] # 'cos', 'exp', 'log']
+        num_points, num_fea = 2000, 1
+        X = torch.linspace(-10, 10, 2000)
+        y = torch.sin(X) ** 2 + X ** 5 + X
+        y = y.detach().cpu().numpy()
+        X = X.detach().cpu().numpy()
+        if X.ndim == 1: X = X.reshape(-1, 1)
+
         # X, y, num_points, num_fea = getDLBCL()
         for j in range(num_fea):
             primitive_lst.append('x' + str(j))
@@ -129,7 +139,7 @@ if __name__ == "__main__":
     warnings.filterwarnings('ignore')
     generations = 10
     start_expr_lst = ['']
-    epochs = 1000
+    epochs = 5000
     dataset_name = '616_fri_c4_500_50'
     iterations = 10
     training_with_time_limit(iterations, start_expr_lst, generations, epochs, dataset_name)

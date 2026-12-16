@@ -39,8 +39,8 @@ def find_by_id(tree, id):
                     return find_by_id(tree.left, id)
                 else:
                     return find_by_id(tree.right, id)
-
-def extract_symbolic_expression_tree_string(model, n_arity=117, eps=1e-3):
+            
+def extract_symbolic_expression_tree_string(model, n_arity=117, eps=1e-3, topk = 1,  mode = "random_topk"):
     normalized_node_mat = torch.softmax(model.node_matrix, dim=1)
     weight_node = model.weight_matrix
 
@@ -54,8 +54,6 @@ def extract_symbolic_expression_tree_string(model, n_arity=117, eps=1e-3):
             return f"{val:.6f}"
 
         if node.node_type == 0:
-            mode = "random_topk"
-            topk = 5
             var_weights = weights[model.total_op_len : n_arity + model.total_op_len]
             var_weights_without_softmax = weights_without_soft[model.total_op_len : n_arity + model.total_op_len]
 
