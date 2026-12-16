@@ -355,8 +355,8 @@ if __name__ == "__main__":
 
     # ---- (b) search from scratch (DGP loop) ----
     print("\n=== search from scratch ===")
-    # mse, expression = search_expressions(primitives, x, y, n_nodes=15, rounds=50, epochs_per_round=200, n_samples=1000)
-    # print("BEST:", mse, expression)
+    mse, expression = search_expressions(primitives, x, y, n_nodes=15, rounds=50, epochs_per_round=200, n_samples=1000)
+    print("BEST:", mse, expression)
 
     # ------------------------------------------
 
