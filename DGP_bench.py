@@ -7,11 +7,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-try:
-    from tqdm import tqdm
-except ImportError:
-    def tqdm(x, **kw):
-        return x
+from tqdm import tqdm
 
 
 # ============================================================
@@ -30,8 +26,7 @@ class ExprNode:
     children: list = field(default_factory=list)
 
     def __post_init__(self):
-        assert len(self.children) == self.prim.arity, (
-            f"{self.prim.name} expects {self.prim.arity} children")
+        assert len(self.children) == self.prim.arity, (f"{self.prim.name} expects {self.prim.arity} children")
 
     def flatten_postorder(self):
         nodes, edges = [], []
@@ -58,13 +53,11 @@ class ExprNode:
 # ============================================================
 # 2. Infix parser
 # ============================================================
-_BINARY_OPS = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*",
-               ast.Div: "/", ast.Pow: "**"}
+_BINARY_OPS = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.Pow: "**"}
 _UNARY_OPS = {ast.USub: "-", ast.UAdd: "+"}
 
 
-def parse_infix_expression(source: str,
-                           primitives: Sequence[Primitive]) -> ExprNode:
+def parse_infix_expression(source: str, primitives: Sequence[Primitive]) -> ExprNode:
     by_name = {p.name: p for p in primitives}
     ast_root = ast.parse(source, mode="eval").body
 
@@ -107,8 +100,7 @@ class SoftTreeModel(nn.Module):
     uses them (with validity repair) to recover a discrete tree.
     """
 
-    def __init__(self, tree: ExprNode, primitives: Sequence[Primitive],
-                 initial_constant: float = 1.0):
+    def __init__(self, tree: ExprNode, primitives: Sequence[Primitive], initial_constant: float = 1.0):
         super().__init__()
         self.primitives = list(primitives)
         self.n_prims = len(self.primitives)
@@ -118,17 +110,13 @@ class SoftTreeModel(nn.Module):
         self.n_nodes = len(nodes)
 
         # child_mask[i, slot, j] = True  -> j CANNOT be child of i (post-order)
-        child_mask = torch.ones(self.n_nodes, max(1, self.max_arity),
-                                self.n_nodes, dtype=torch.bool)
+        child_mask = torch.ones(self.n_nodes, max(1, self.max_arity), self.n_nodes, dtype=torch.bool)
         for i in range(self.n_nodes):
             child_mask[i, :, :i] = False
         self.register_buffer("child_mask", child_mask)
 
-        self.node_logits = nn.Parameter(
-            torch.randn(self.n_nodes, self.n_prims) * 0.1)
-        self.child_logits = nn.Parameter(
-            torch.randn(self.n_nodes, max(1, self.max_arity),
-                        self.n_nodes) * 0.1)
+        self.node_logits = nn.Parameter(torch.randn(self.n_nodes, self.n_prims) * 0.1)
+        self.child_logits = nn.Parameter(torch.randn(self.n_nodes, max(1, self.max_arity), self.n_nodes) * 0.1)
         self.constant_value = nn.Parameter(torch.tensor(float(initial_constant)))
 
     # ---- probabilities ----
@@ -191,8 +179,7 @@ class SoftTreeModel(nn.Module):
 
         return values[-1]
 
-    def decode(self, deterministic: bool = True,
-               temperature: float = 1.0) -> Optional[ExprNode]:
+    def decode(self, deterministic: bool = True, temperature: float = 1.0) -> Optional[ExprNode]:
         prim_probs = self.primitive_probabilities(temperature)
         child_probs = self.child_probabilities(temperature)
 
@@ -226,8 +213,7 @@ class SoftTreeModel(nn.Module):
 
             if arity == preferred_arity and arity in arity_to_ks:
                 ks = arity_to_ks[arity]
-                prim_k_of[node] = (best_k if best_k in ks else
-                                   max(ks, key=lambda k: prim_probs[node, k].item()))
+                prim_k_of[node] = (best_k if best_k in ks else max(ks, key=lambda k: prim_probs[node, k].item()))
             else:
                 feasible = [a for a in arity_to_ks if a <= n_avail]
                 if not feasible:
@@ -254,8 +240,7 @@ class SoftTreeModel(nn.Module):
                 used[c] = True
                 stack.append(c)
 
-        leaf_k = next(
-            (k for k, p in enumerate(self.primitives) if p.arity == 0), None)
+        leaf_k = next((k for k, p in enumerate(self.primitives) if p.arity == 0), None)
         if leaf_k is None:
             return None
 
@@ -273,8 +258,7 @@ class SoftTreeModel(nn.Module):
         return build(n - 1)# ============================================================
 # 4. Fit one soft model (with progress bar)
 # ============================================================
-def fit_model(model: SoftTreeModel, x, y, epochs: int = 200,
-              lr: float = 0.05, desc: str = "", leave: bool = False):
+def fit_model(model: SoftTreeModel, x, y, epochs: int = 200, lr: float = 0.05, desc: str = "", leave: bool = False):
     opt = torch.optim.Adam(model.parameters(), lr=lr)
     loss_fn = nn.MSELoss()
     for _ in tqdm(range(epochs), desc=desc, leave=leave, unit="ep"):
@@ -287,15 +271,13 @@ def fit_model(model: SoftTreeModel, x, y, epochs: int = 200,
 # ============================================================
 # 5. Hard evaluation + random tree
 # ============================================================
-def evaluate_hard_tree(tree: ExprNode, x: torch.Tensor,
-                       constant_value: float = 1.0) -> torch.Tensor:
+def evaluate_hard_tree(tree: ExprNode, x: torch.Tensor, constant_value: float = 1.0) -> torch.Tensor:
     n, device, dtype = x.shape[0], x.device, x.dtype
 
     def eval_node(node):
         if node.prim.arity == 0:
             if node.prim.name == "c":
-                return torch.full((n,), float(constant_value),
-                                  device=device, dtype=dtype)
+                return torch.full((n,), float(constant_value), device=device, dtype=dtype)
             if node.prim.name.startswith("x_"):
                 idx = int(node.prim.name[2:])
                 if x.dim() == 1:
@@ -317,8 +299,7 @@ def random_tree(primitives: Sequence[Primitive], n_nodes: int) -> ExprNode:
         if budget == 2:
             unary = [p for p in operators if p.arity == 1]
             if unary:
-                return ExprNode(random.choice(unary),
-                                [ExprNode(random.choice(leaves))])
+                return ExprNode(random.choice(unary), [ExprNode(random.choice(leaves))])
             return ExprNode(random.choice(leaves))
         op = random.choice(operators)
         if op.arity == 1:
@@ -332,8 +313,7 @@ def random_tree(primitives: Sequence[Primitive], n_nodes: int) -> ExprNode:
 # ============================================================
 # 6. Diversify: sample from a trained model
 # ============================================================
-def diversify(model: SoftTreeModel, x, y, n_samples: int = 15,
-              temperatures=(0.5, 1.0, 2.0)):
+def diversify(model: SoftTreeModel, x, y, n_samples: int = 15, temperatures=(0.5, 1.0, 2.0)):
     best_mse, best_expr = float("inf"), None
 
     def score(tree):
@@ -380,8 +360,7 @@ def mutate(model: SoftTreeModel, rate: float = 0.2, scale: float = 0.5):
         m = (torch.rand_like(model.child_logits) < rate).float()
         model.child_logits.add_(torch.randn_like(model.child_logits) * scale * m)
         if random.random() < rate:
-            model.constant_value.add_(
-                torch.randn_like(model.constant_value) * scale)
+            model.constant_value.add_(torch.randn_like(model.constant_value) * scale)
 
 
 def evolve(primitives, x, y, *, pop_size=10, n_nodes=15, generations=1, 
@@ -390,13 +369,11 @@ def evolve(primitives, x, y, *, pop_size=10, n_nodes=15, generations=1,
                   for _ in range(pop_size)]
     best = (float("inf"), None)
 
-    gen_bar = tqdm(range(generations), desc="generation", unit="gen",
-                   leave=True)
+    gen_bar = tqdm(range(generations), desc="generation", unit="gen", leave=True)
 
     for gen in gen_bar:
         for i, m in enumerate(population):
-            fit_model(m, x, y, epochs=epochs_per_gen,
-                      desc=f"gen {gen} fit[{i}/{pop_size}]")
+            fit_model(m, x, y, epochs=epochs_per_gen, desc=f"gen {gen} fit[{i}/{pop_size}]")
 
         scored = []
         for m in population:
@@ -433,13 +410,12 @@ if __name__ == "__main__":
     y = torch.sin(X) ** 2 + X ** 5 + X
 
     primitives = [
-        Primitive("x_0", 0),
-        Primitive("c", 0),
-        Primitive("+", 2, lambda a, b: a + b),
-        Primitive("-", 2, lambda a, b: a - b),
-        Primitive("*", 2, lambda a, b: a * b),
-        Primitive("sin", 1, torch.sin),
-    ]
+        Primitive("x_0", 0), 
+        Primitive("c", 0), 
+        Primitive("+", 2, lambda a, b: a + b), 
+        Primitive("-", 2, lambda a, b: a - b), 
+        Primitive("*", 2, lambda a, b: a * b), 
+        Primitive("sin", 1, torch.sin), ]
 
     print("=== DGP population search (univariate) ===")
     mse, expr = evolve(primitives, X, y)
@@ -451,11 +427,16 @@ if __name__ == "__main__":
     ym = Xm[:, 0] ** 2 + Xm[:, 3] * Xm[:, 7] + torch.sin(Xm[:, 5])
 
     primitives_m = (
-        [Primitive(f"x_{i}", 0) for i in range(n_features)]
-        + [Primitive("c", 0),
-           Primitive("+", 2, lambda a, b: a + b),
-           Primitive("*", 2, lambda a, b: a * b),
-           Primitive("sin", 1, torch.sin)]
+        [
+            Primitive(f"x_{i}", 0) for i in range(n_features)
+        ]
+        + 
+        [
+            Primitive("c", 0), 
+            Primitive("+", 2, lambda a, b: a + b), 
+            Primitive("*", 2, lambda a, b: a * b), 
+            Primitive("sin", 1, torch.sin)
+        ]
     )
 
     print("\n=== DGP population search (multivariate) ===")
@@ -465,14 +446,12 @@ if __name__ == "__main__":
     # Optional PySR comparison
     try:
         from pysr import PySRRegressor
-        model = PySRRegressor(
-            niterations=50,
-            binary_operators=["+", "-", "*"],
-            unary_operators=["sin"],
-            maxsize=25,
-            model_selection="best",
-            progress=True,
-        )
+        model = PySRRegressor(niterations=50, 
+                              binary_operators=["+", "-", "*"], 
+                              unary_operators=["sin"], 
+                              maxsize=25, 
+                              model_selection="best", 
+                              progress=True, )
         model.fit(Xm.numpy(), ym.numpy())
         print("\nPySR best:", model.sympy())
     except ImportError:
