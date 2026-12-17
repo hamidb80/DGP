@@ -1,36 +1,39 @@
-import ast, random
+import ast
+import random
 from dataclasses import dataclass, field
-from typing import Callable, Sequence
+from typing import Callable, Optional, Sequence
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+try:
+    from tqdm import tqdm
+except ImportError:
+    def tqdm(x, **kw):
+        return x
+
 
 # ============================================================
-# 1. Primitives and tree nodes
+# 1. Primitives and ExprNode
 # ============================================================
 @dataclass(frozen=True)
 class Primitive:
-    """One operator/variable in the expression language."""
     name: str
     arity: int
-    fn: Callable | None = None       # None for leaves (arity 0)
+    fn: Optional[Callable] = None
 
 
 @dataclass
 class ExprNode:
-    """A hard, discrete expression tree node."""
     prim: Primitive
-    children: list["ExprNode"] = field(default_factory=list)
+    children: list = field(default_factory=list)
 
     def __post_init__(self):
-        assert len(self.children) == self.prim.arity, \
-            f"{self.prim.name} expects {self.prim.arity} children"
+        assert len(self.children) == self.prim.arity, (
+            f"{self.prim.name} expects {self.prim.arity} children")
 
     def flatten_postorder(self):
-        """Children before parent; root is last.
-        Returns (nodes, edges) where edges are (parent_idx, child_idx)."""
         nodes, edges = [], []
 
         def visit(node):
@@ -53,213 +56,258 @@ class ExprNode:
 
 
 # ============================================================
-# 2. Infix parser (uses Python's ast)
+# 2. Infix parser
 # ============================================================
-_BINARY_OPS = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.Pow: "**"}
-_UNARY_OPS  = {ast.USub: "-", ast.UAdd: "+"}
+_BINARY_OPS = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*",
+               ast.Div: "/", ast.Pow: "**"}
+_UNARY_OPS = {ast.USub: "-", ast.UAdd: "+"}
 
 
-def parse_infix_expression(source: str, primitives: Sequence[Primitive]) -> ExprNode:
-    """Parse Python-style infix like 'sin(x) + x * x' into an ExprNode tree."""
+def parse_infix_expression(source: str,
+                           primitives: Sequence[Primitive]) -> ExprNode:
     by_name = {p.name: p for p in primitives}
     ast_root = ast.parse(source, mode="eval").body
 
-    def convert(node) -> ExprNode:
+    def convert(node):
         if isinstance(node, ast.Constant):
-            raise ValueError("numeric literals are not allowed; use a constant primitive")
+            raise ValueError("numeric literals not allowed; use a constant primitive")
         if isinstance(node, ast.Name):
             if node.id not in by_name:
                 raise ValueError(f"unknown name: {node.id}")
             return ExprNode(by_name[node.id])
         if isinstance(node, ast.BinOp):
-            op_name = _BINARY_OPS[type(node.op)]
-            return ExprNode(by_name[op_name],
-                            [convert(node.left), convert(node.right)])
+            op = _BINARY_OPS[type(node.op)]
+            return ExprNode(by_name[op], [convert(node.left), convert(node.right)])
         if isinstance(node, ast.UnaryOp):
-            op_name = _UNARY_OPS[type(node.op)]
+            op = _UNARY_OPS[type(node.op)]
             operand = convert(node.operand)
-            # no dedicated unary minus in the primitive set -> reuse binary "-"
-            return ExprNode(by_name[op_name], [operand, operand]) \
-                if by_name[op_name].arity == 2 else ExprNode(by_name[op_name], [operand])
+            if by_name[op].arity == 2:
+                return ExprNode(by_name[op], [operand, operand])
+            return ExprNode(by_name[op], [operand])
         if isinstance(node, ast.Call):
-            if not isinstance(node.func, ast.Name):
-                raise ValueError("only named function calls supported")
-            fn_name = node.func.id
-            if fn_name not in by_name:
-                raise ValueError(f"unknown function: {fn_name}")
-            return ExprNode(by_name[fn_name], [convert(a) for a in node.args])
+            fn = node.func.id
+            return ExprNode(by_name[fn], [convert(a) for a in node.args])
         raise ValueError(f"unsupported expression: {ast.dump(node)}")
 
     return convert(ast_root)
 
 
 # ============================================================
-# 3. Differentiable "soft" tree  (the DGP representation)
+# 3. SoftTreeModel
 # ============================================================
 class SoftTreeModel(nn.Module):
     """
-    Continuous relaxation of an ExprNode tree.
+    Soft relaxation of an ExprNode tree.
 
-    Each node has:
-      - node_logits: soft choice of WHICH primitive it is (softmax over prims)
-      - child_logits: soft choice of WHO its children are (softmax over earlier nodes)
-    The forward pass mixes all valid primitives by their softmax weights.
-    After training, argmax/sample the distributions to recover a discrete tree.
+    Per node i:
+      node_logits[i, k]        - soft choice of primitive k at node i
+      child_logits[i, slot, j] - soft choice of child j for slot `slot` of node i
+
+    Topology is NOT frozen: training updates child_logits, and decoding
+    uses them (with validity repair) to recover a discrete tree.
     """
 
-    def __init__(self, tree: ExprNode, primitives: Sequence[Primitive], initial_constant: float = 1.0):
+    def __init__(self, tree: ExprNode, primitives: Sequence[Primitive],
+                 initial_constant: float = 1.0):
         super().__init__()
         self.primitives = list(primitives)
         self.n_prims = len(self.primitives)
+        self.max_arity = max((p.arity for p in self.primitives), default=0)
 
-        nodes, edges = tree.flatten_postorder()
+        nodes, _ = tree.flatten_postorder()
         self.n_nodes = len(nodes)
-        self.node_arities = [n.prim.arity for n in nodes]
-        self.max_arity = max(self.node_arities) if self.node_arities else 0
 
-        # valid_prims[i, k] = True iff primitive k has the right arity for node i
-        valid_prims = torch.zeros(self.n_nodes, self.n_prims, dtype=torch.bool)
-        for i, arity in enumerate(self.node_arities):
-            valid_prims[i] = torch.tensor([p.arity == arity for p in self.primitives])
-        self.register_buffer("valid_prims", valid_prims)
-
-        # child_mask[i, slot, j] = True means node i's `slot` CANNOT use node j as child
-        # post-order => only earlier indices j < i are legal children
+        # child_mask[i, slot, j] = True  -> j CANNOT be child of i (post-order)
         child_mask = torch.ones(self.n_nodes, max(1, self.max_arity),
                                 self.n_nodes, dtype=torch.bool)
         for i in range(self.n_nodes):
             child_mask[i, :, :i] = False
-            if self.node_arities[i] == 0:
-                child_mask[i, :, :] = True          # leaves have no children
         self.register_buffer("child_mask", child_mask)
 
-        # parent pointers for decode
-        self.parent_of = [-1] * self.n_nodes
-        for p, c in edges:
-            self.parent_of[c] = p
-
-        # ---- trainable parameters ----
-        self.node_logits = nn.Parameter(torch.randn(self.n_nodes, self.n_prims)) # node_mat N (n_nodes × n_prims)
-        self.child_logits = nn.Parameter(torch.randn(self.n_nodes, self.max_arity, self.n_nodes)) # adj_mat AA (n_nodes × n_nodes)
+        self.node_logits = nn.Parameter(
+            torch.randn(self.n_nodes, self.n_prims) * 0.1)
+        self.child_logits = nn.Parameter(
+            torch.randn(self.n_nodes, max(1, self.max_arity),
+                        self.n_nodes) * 0.1)
         self.constant_value = nn.Parameter(torch.tensor(float(initial_constant)))
 
-    # ---- probability distributions ----
-    def primitive_probabilities(self):
-        return F.softmax(
-            self.node_logits.masked_fill(~self.valid_prims, float("-inf")), dim=-1)
+    # ---- probabilities ----
+    def primitive_probabilities(self, temperature: float = 1.0):
+        return F.softmax(self.node_logits / temperature, dim=-1)
 
-    def child_probabilities(self):
-        if self.child_logits is None:
-            return None
-        return F.softmax(
-            self.child_logits.masked_fill(self.child_mask, float("-inf")), dim=-1)
+    def child_probabilities(self, temperature: float = 1.0):
+        logits = self.child_logits / temperature
+        masked = logits.masked_fill(self.child_mask, float("-inf"))
+        probs = F.softmax(masked, dim=-1)
+        # node 0 has no valid children -> softmax of all -inf is NaN.
+        return torch.nan_to_num(probs, nan=0.0)
 
-    # ---- differentiable forward pass ----
+    # ---- leaf value ----
+    def _leaf_value(self, prim: Primitive, x: torch.Tensor):
+        n = x.shape[0]
+        if prim.name == "c":
+            return self.constant_value.expand(n)
+        if prim.name.startswith("x_"):
+            idx = int(prim.name[2:])
+            if x.dim() == 1:
+                if idx != 0:
+                    raise ValueError(f"x_{idx} invalid for 1D input")
+                return x
+            return x[:, idx]
+        raise ValueError(prim.name)
+
+    # ---- differentiable forward ----
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        n, device, dtype = x.shape[0], x.device, x.dtype
+
         prim_probs = self.primitive_probabilities()
         child_probs = self.child_probabilities()
+
         values = []
-
         for i in range(self.n_nodes):
-            arity = self.node_arities[i]
+            child_vals = []
+            for slot in range(self.max_arity):
+                if i == 0:
+                    child_vals.append(torch.zeros(n, device=device, dtype=dtype))
+                    continue
+                w = child_probs[i, slot, :i]
+                w_sum = w.sum()
+                if w_sum > 1e-9:
+                    w = w / w_sum
+                    stacked = torch.stack(values[:i])
+                    val = (w.unsqueeze(-1) * stacked).sum(0)
+                else:
+                    val = torch.zeros(n, device=device, dtype=dtype)
+                child_vals.append(val)
 
-            if arity == 0:
-                # leaf: soft mix of the arity-0 primitives ("x" and "c")
-                out = torch.zeros_like(x)
-                for k, p in enumerate(self.primitives):
-                    if p.arity != 0:
-                        continue
-                    leaf_value = x if p.name == "x" else self.constant_value
-                    out = out + prim_probs[i, k] * leaf_value
-                values.append(out)
-                continue
-
-            # gather one soft child per slot
-            args = []
-            for slot in range(arity):
-                weights = child_probs[i, slot, :i]
-                weights = weights / (weights.sum() + 1e-9)
-                child_value = (weights.unsqueeze(-1) * torch.stack(values)).sum(0)
-                args.append(child_value)
-
-            # soft mix over all primitives of this arity
-            out = torch.zeros_like(x)
+            out = torch.zeros(n, device=device, dtype=dtype)
             for k, p in enumerate(self.primitives):
-                if p.arity == arity:
-                    out = out + prim_probs[i, k] * p.fn(*args)
+                if p.arity == 0:
+                    leaf = self._leaf_value(p, x)
+                else:
+                    leaf = p.fn(*child_vals[:p.arity])
+                out = out + prim_probs[i, k] * leaf
             values.append(out)
 
-        return values[-1]              # root is last in post-order
+        return values[-1]
 
-    # ---- decoding ----
-    def _children_lists(self):
-        children = [[] for _ in range(self.n_nodes)]
-        for child, parent in enumerate(self.parent_of):
-            if parent >= 0:
-                children[parent].append(child)
-        return children
+    def decode(self, deterministic: bool = True,
+               temperature: float = 1.0) -> Optional[ExprNode]:
+        prim_probs = self.primitive_probabilities(temperature)
+        child_probs = self.child_probabilities(temperature)
 
-    def decode_argmax(self) -> str:
-        """Deterministic decode: pick the most likely primitive at each node."""
-        prim_probs = self.primitive_probabilities()
-        picks = [prim_probs[i].argmax().item() for i in range(self.n_nodes)]
-        children = self._children_lists()
+        n = self.n_nodes
+        device = self.node_logits.device
+        used = torch.zeros(n, dtype=torch.bool, device=device)
+        used[n - 1] = True
+        children_of = [[] for _ in range(n)]
+        prim_k_of = [None] * n
 
-        def build(i):
-            return ExprNode(self.primitives[picks[i]], [build(c) for c in children[i]])
-        return build(self.n_nodes - 1).to_infix_string()
+        arity_to_ks = {}
+        for k, p in enumerate(self.primitives):
+            arity_to_ks.setdefault(p.arity, []).append(k)
 
-    def decode_sample(self) -> str:
-        """Stochastic decode: sample each node's primitive from its distribution."""
-        prim_probs = self.primitive_probabilities()
-        picks = [torch.multinomial(prim_probs[i], 1).item()
-                 for i in range(self.n_nodes)]
-        children = self._children_lists()
+        stack = [n - 1]
+        while stack:
+            node = stack.pop()
 
-        def build(i):
-            return ExprNode(self.primitives[picks[i]], [build(c) for c in children[i]])
-        return build(self.n_nodes - 1).to_infix_string()
+            avail = []
+            for slot in range(self.max_arity):
+                p = child_probs[node, slot].clone()
+                p[used] = float("-inf")
+                p[node:] = float("-inf")
+                avail.append(p if (p > 0).any() else None)
 
+            best_k = (prim_probs[node].argmax().item() if deterministic
+                      else torch.multinomial(prim_probs[node], 1).item())
+            preferred_arity = self.primitives[best_k].arity
+            n_avail = sum(a is not None for a in avail)
+            arity = min(preferred_arity, n_avail)
 
+            if arity == preferred_arity and arity in arity_to_ks:
+                ks = arity_to_ks[arity]
+                prim_k_of[node] = (best_k if best_k in ks else
+                                   max(ks, key=lambda k: prim_probs[node, k].item()))
+            else:
+                feasible = [a for a in arity_to_ks if a <= n_avail]
+                if not feasible:
+                    return None
+                arity = max(feasible)
+                ks = arity_to_ks[arity]
+                if deterministic:
+                    prim_k_of[node] = max(ks, key=lambda k: prim_probs[node, k].item())
+                else:
+                    w = torch.softmax(prim_probs[node, ks], dim=-1)
+                    prim_k_of[node] = ks[torch.multinomial(w, 1).item()]
+
+            chosen = []
+            for slot in range(arity):
+                p = avail[slot]
+                if p is None:
+                    return None
+                child = (p.argmax().item() if deterministic
+                         else torch.multinomial(torch.softmax(p, -1), 1).item())
+                chosen.append(child)
+
+            for c in chosen:
+                children_of[node].append(c)
+                used[c] = True
+                stack.append(c)
+
+        leaf_k = next(
+            (k for k, p in enumerate(self.primitives) if p.arity == 0), None)
+        if leaf_k is None:
+            return None
+
+        def build(node):
+            prim = self.primitives[prim_k_of[node]]
+            kids = [build(c) for c in children_of[node]]
+            kids = [k for k in kids if k is not None]
+            if len(kids) < prim.arity:
+                kids = kids + [ExprNode(self.primitives[leaf_k])
+                               for _ in range(prim.arity - len(kids))]
+            elif len(kids) > prim.arity:
+                kids = kids[:prim.arity]
+            return ExprNode(prim, kids)
+
+        return build(n - 1)# ============================================================
+# 4. Fit one soft model (with progress bar)
 # ============================================================
-# 4. Fit a fixed tree's soft weights (gradient step)
-# ============================================================
-def fit_fixed_tree(expression: str, primitives: Sequence[Primitive],
-                   x, y, epochs=1500, lr=0.05, verbose=True):
-    """Build a SoftTreeModel for `expression` and train it with MSE."""
-    tree = parse_infix_expression(expression, primitives)
-    model = SoftTreeModel(tree, primitives)
-    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+def fit_model(model: SoftTreeModel, x, y, epochs: int = 200,
+              lr: float = 0.05, desc: str = "", leave: bool = False):
+    opt = torch.optim.Adam(model.parameters(), lr=lr)
     loss_fn = nn.MSELoss()
-
-    for epoch in range(epochs):
+    for _ in tqdm(range(epochs), desc=desc, leave=leave, unit="ep"):
         loss = loss_fn(model(x), y)
-        optimizer.zero_grad()
+        opt.zero_grad()
         loss.backward()
-        optimizer.step()
-        if verbose and epoch % 400 == 0:
-            print(f"epoch {epoch:4d}  loss {loss.item():.6f}")
-    return model
+        opt.step()
 
 
 # ============================================================
-# 5. Diversification + search (the missing DGP loop)
+# 5. Hard evaluation + random tree
 # ============================================================
 def evaluate_hard_tree(tree: ExprNode, x: torch.Tensor,
                        constant_value: float = 1.0) -> torch.Tensor:
-    """Evaluate a discrete ExprNode tree on x."""
-    if tree.prim.arity == 0:
-        if tree.prim.name == "x":
-            return x
-        if tree.prim.name == "c":
-            return torch.full_like(x, constant_value)
-        raise ValueError(tree.prim.name)
-    args = [evaluate_hard_tree(c, x, constant_value) for c in tree.children]
-    return tree.prim.fn(*args)
+    n, device, dtype = x.shape[0], x.device, x.dtype
+
+    def eval_node(node):
+        if node.prim.arity == 0:
+            if node.prim.name == "c":
+                return torch.full((n,), float(constant_value),
+                                  device=device, dtype=dtype)
+            if node.prim.name.startswith("x_"):
+                idx = int(node.prim.name[2:])
+                if x.dim() == 1:
+                    return x
+                return x[:, idx]
+            raise ValueError(node.prim.name)
+        return node.prim.fn(*[eval_node(c) for c in node.children])
+
+    return eval_node(tree)
 
 
 def random_tree(primitives: Sequence[Primitive], n_nodes: int) -> ExprNode:
-    """Random valid tree with approximately `n_nodes` nodes."""
     leaves = [p for p in primitives if p.arity == 0]
     operators = [p for p in primitives if p.arity > 0]
 
@@ -275,74 +323,117 @@ def random_tree(primitives: Sequence[Primitive], n_nodes: int) -> ExprNode:
         op = random.choice(operators)
         if op.arity == 1:
             return ExprNode(op, [grow(budget - 1)])
-        left_budget = random.randint(1, budget - 2)
-        return ExprNode(op, [grow(left_budget), grow(budget - 1 - left_budget)])
+        lb = random.randint(1, budget - 2)
+        return ExprNode(op, [grow(lb), grow(budget - 1 - lb)])
 
     return grow(n_nodes)
 
 
-def diversify(model: SoftTreeModel, x, y, n_samples: int = 20):
-    """Sample `n_samples` discrete trees from a trained SoftTreeModel and score them.
-    This is the DGP `diversification` step: stochastic decode + evaluation."""
-    best_mse = float("inf")
-    best_expression = None
+# ============================================================
+# 6. Diversify: sample from a trained model
+# ============================================================
+def diversify(model: SoftTreeModel, x, y, n_samples: int = 15,
+              temperatures=(0.5, 1.0, 2.0)):
+    best_mse, best_expr = float("inf"), None
 
-    for _ in range(n_samples):
-        expression = model.decode_sample()
-        try:
-            hard_tree = parse_infix_expression(expression, model.primitives)
-            with torch.no_grad():
-                prediction = evaluate_hard_tree(hard_tree, x,
-                                                model.constant_value.item())
-            mse = ((prediction - y) ** 2).mean().item()
-            if mse < best_mse:
-                best_mse, best_expression = mse, expression
-        except Exception:
-            continue
+    def score(tree):
+        nonlocal best_mse, best_expr
+        if tree is None:
+            return
+        with torch.no_grad():
+            pred = evaluate_hard_tree(tree, x, model.constant_value.item())
+        mse = ((pred - y) ** 2).mean().item()
+        if mse < best_mse:
+            best_mse, best_expr = mse, tree.to_infix_string()
 
-    return best_mse, best_expression
+    score(model.decode(deterministic=True))
+    for temp in temperatures:
+        for _ in range(n_samples):
+            try:
+                score(model.decode(deterministic=False, temperature=temp))
+            except Exception:
+                continue
+    return best_mse, best_expr
 
 
-def search_expressions(primitives: Sequence[Primitive], x, y, *,
-                       n_nodes: int = 15, rounds: int = 100,
-                       epochs_per_round: int = 300, n_samples: int = 20):
-    """Outer DGP loop: random tree -> gradient fit -> diversify -> keep best."""
+# ============================================================
+# 7. Population-based DGP loop (with progress bar)
+# ============================================================
+def clone_model(model: SoftTreeModel) -> SoftTreeModel:
+    new = SoftTreeModel.__new__(SoftTreeModel)
+    nn.Module.__init__(new)
+    new.primitives = model.primitives
+    new.n_prims = model.n_prims
+    new.max_arity = model.max_arity
+    new.n_nodes = model.n_nodes
+    new.node_logits = nn.Parameter(model.node_logits.detach().clone())
+    new.child_logits = nn.Parameter(model.child_logits.detach().clone())
+    new.constant_value = nn.Parameter(model.constant_value.detach().clone())
+    new.register_buffer("child_mask", model.child_mask.clone())
+    return new
+
+
+def mutate(model: SoftTreeModel, rate: float = 0.2, scale: float = 0.5):
+    with torch.no_grad():
+        m = (torch.rand_like(model.node_logits) < rate).float()
+        model.node_logits.add_(torch.randn_like(model.node_logits) * scale * m)
+        m = (torch.rand_like(model.child_logits) < rate).float()
+        model.child_logits.add_(torch.randn_like(model.child_logits) * scale * m)
+        if random.random() < rate:
+            model.constant_value.add_(
+                torch.randn_like(model.constant_value) * scale)
+
+
+def evolve(primitives, x, y, *, pop_size=10, n_nodes=15, generations=1, 
+           epochs_per_gen=200, n_samples=15, elitism=3, mutation_rate=0.2):
+    population = [SoftTreeModel(random_tree(primitives, n_nodes), primitives)
+                  for _ in range(pop_size)]
     best = (float("inf"), None)
 
-    for round_idx in range(rounds):
-        tree = random_tree(primitives, n_nodes)
-        model = SoftTreeModel(tree, primitives)
-        optimizer = torch.optim.Adam(model.parameters(), lr=0.05)
-        loss_fn = nn.MSELoss()
+    gen_bar = tqdm(range(generations), desc="generation", unit="gen",
+                   leave=True)
 
-        for _ in range(epochs_per_round):
-            loss = loss_fn(model(x), y)
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
+    for gen in gen_bar:
+        for i, m in enumerate(population):
+            fit_model(m, x, y, epochs=epochs_per_gen,
+                      desc=f"gen {gen} fit[{i}/{pop_size}]")
 
-        mse, expression = diversify(model, x, y, n_samples=n_samples)
-        if expression is not None and mse < best[0]:
-            best = (mse, expression)
-            print(f"\nround {round_idx:3d}  new best  mse={mse:.6f}  {expression}")
-        else:
-            print('.', end='', flush=True)
+        scored = []
+        for m in population:
+            mse, expr = diversify(m, x, y, n_samples=n_samples)
+            scored.append((mse, expr, m))
+        scored.sort(key=lambda t: t[0])
+
+        if scored[0][0] < best[0]:
+            best = (scored[0][0], scored[0][1])
+            if hasattr(gen_bar, "set_postfix"):
+                gen_bar.set_postfix(best=f"{best[0]:.2e}")
+
+        elites = [s[2] for s in scored[:elitism]]
+        new_pop = elites[:]
+        while len(new_pop) < pop_size:
+            parent = random.choice(elites)
+            child = clone_model(parent)
+            mutate(child, rate=mutation_rate)
+            new_pop.append(child)
+        population = new_pop
 
     return best
 
 
-import numpy as np
-from pysr import PySRRegressor
-
 # ============================================================
-# 6. Demo
+# 8. Demo
 # ============================================================
 if __name__ == "__main__":
     random.seed(0)
     torch.manual_seed(0)
 
+    # ---------- univariate ----------
+    X = torch.linspace(-10, 10, 2000)
+    y = torch.sin(X) ** 2 + X ** 5 + X
+
     primitives = [
-        Primitive("x", 0),
+        Primitive("x_0", 0),
         Primitive("c", 0),
         Primitive("+", 2, lambda a, b: a + b),
         Primitive("-", 2, lambda a, b: a - b),
@@ -350,41 +441,39 @@ if __name__ == "__main__":
         Primitive("sin", 1, torch.sin),
     ]
 
-    # multi-dimensional
-    # n_samples, n_features = 2000, 10
-    # X = torch.empty(n_samples, n_features).uniform_(-2, 2)   # torch.rand-like
-    # y = X[:, 0] ** 2 + X[:, 3] * X[:, 7] + torch.sin(X[:, 5])
+    print("=== DGP population search (univariate) ===")
+    mse, expr = evolve(primitives, X, y)
+    print("BEST:", mse, expr)
 
-    # single-dimensional
-    X = torch.linspace(-10, 10, 2000)
-    y = torch.sin(X) ** 2 + X ** 5 + X
-    # XXX x⁵ - x³·sin²(x) VS exact
-    # reason: On [-10, 10]: x⁵ ranges up to 100000; sin² ≤ 1; x ≤ 10.
-    #          MSE is computed on raw values, so the x⁵ term contributes ~10⁸ to the sum of squares, 
-    #          sin² contributes ~2000 — a factor of ~50,000. 
-    #          The gradient w.r.t. the sin branch is ~10⁻⁵ of the gradient w.r.t. the x⁵ branch. 
-    #          The model spends all its capacity fitting x⁵ and ignores sin² entirely
+    # ---------- multivariate ----------
+    n_samples, n_features = 2000, 10
+    Xm = torch.empty(n_samples, n_features).uniform_(-2, 2)
+    ym = Xm[:, 0] ** 2 + Xm[:, 3] * Xm[:, 7] + torch.sin(Xm[:, 5])
 
-    # ---- (b) search from scratch (DGP loop) ----
-    print("\n=== search from scratch ===")
-    mse, expression = search_expressions(primitives, X, y, n_nodes=15, rounds=50, epochs_per_round=200, n_samples=1000)
-    print("BEST:", mse, expression)
-
-    # ------------------------------------------
-    
-    y_np = y.detach().cpu().numpy()
-    X_np = X.detach().cpu().numpy()
-    if X_np.ndim == 1: X_np = X_np.reshape(-1, 1)
-
-    model = PySRRegressor(
-        niterations=100,
-        binary_operators=["+", "-", "*"],
-        unary_operators=["sin"],
-        maxsize=25,
-        model_selection="best",
-        progress=True,
+    primitives_m = (
+        [Primitive(f"x_{i}", 0) for i in range(n_features)]
+        + [Primitive("c", 0),
+           Primitive("+", 2, lambda a, b: a + b),
+           Primitive("*", 2, lambda a, b: a * b),
+           Primitive("sin", 1, torch.sin)]
     )
-    model.fit(X_np, y_np)
 
-    print(model.sympy())          # best equation
-    print(model.equations[["complexity", "loss", "equation"]])
+    print("\n=== DGP population search (multivariate) ===")
+    mse, expr = evolve(primitives_m, Xm, ym)
+    print("BEST:", mse, expr)
+
+    # Optional PySR comparison
+    try:
+        from pysr import PySRRegressor
+        model = PySRRegressor(
+            niterations=50,
+            binary_operators=["+", "-", "*"],
+            unary_operators=["sin"],
+            maxsize=25,
+            model_selection="best",
+            progress=True,
+        )
+        model.fit(Xm.numpy(), ym.numpy())
+        print("\nPySR best:", model.sympy())
+    except ImportError:
+        print("\n(pysr not installed; skipping PySR comparison)")
