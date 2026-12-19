@@ -407,10 +407,10 @@ if __name__ == "__main__":
 
     # ---------- univariate ----------
     X = torch.linspace(-10, 10, 2000)
-    y = X**3 - X # + torch.sin(X) # torch.sin(X) ** 2 + X ** 5 + X
+    y = X**2 + torch.sin(X) # + torch.sin(X) # torch.sin(X) ** 2 + X ** 5 + X
 
-    # can: x, x2, x2 + x, 
-    # cant x5 - x, sin   
+    # can: x, x2, x2+x, x2-x, sin x, x + sin x, sin x - x, x - sin x
+    # cant x*sin x, x2-sin x, x2+sin x, x+10, x3-x, x3-x2
 
     primitives = [
         Primitive("x_0", 0), 
