@@ -195,7 +195,7 @@ def optimize_with_gradient(current_set, epochs, train_data, train_target, n_arit
     train_target = torch.FloatTensor(train_target).to(DEVICE)
     best_r2_all = -999.0
     best_begin_expr = None
-    return_exprs = None
+    return_exprs = []
 
     for expr in current_set:
 
@@ -211,7 +211,7 @@ def optimize_with_gradient(current_set, epochs, train_data, train_target, n_arit
         optimizer = torch.optim.Adam(model.parameters(), lr=lr)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
         loss_func = torch.nn.MSELoss()
-        best_r2_score = -999.0
+        best_r2_score = float('-inf')
         best_model = None
 
         best_loss = float('inf')
@@ -240,7 +240,7 @@ def optimize_with_gradient(current_set, epochs, train_data, train_target, n_arit
             ss_tot = torch.sum((train_target - torch.mean(train_target)) ** 2)
             r2_score = 1 - ss_res / ss_tot
 
-            if r2_score > best_r2_score:
+            if r2_score > best_r2_score or best_model is None:
                 best_r2_score = r2_score
                 best_model = copy.deepcopy(model)
                 counter = 0
@@ -280,6 +280,7 @@ def optimize_with_gradient(current_set, epochs, train_data, train_target, n_arit
             print(TAG, 'finded r2 score:', best_r2_score, 'expr:', expr)
 
     print(TAG, 'all best r2 score:', best_r2_all, 'expr:', best_begin_expr)
+    print(return_exprs)
     return return_exprs
 
 def diversification(model, expr_lst, train_data, train_target, primitive_lst, gen=20):

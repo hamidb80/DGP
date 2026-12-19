@@ -33,8 +33,8 @@ class GPNN(nn.Module):
         # extra learned gate (weight_matrix). Set False for paper-aligned forward.
         self.use_weight_gate = use_weight_gate
 
-        self.op_list_binary = [Add(), Sub(), Mul(), SafeDiv()]
-        self.op_list_unary  = [Sin(), Cos(), Exp(), Log()]
+        self.op_list_binary = [Add(), Sub(), Mul() ,]# SafeDiv()]
+        self.op_list_unary  = [Sin()]#, Cos(), Exp(), Log()]
         self.op_list = self.op_list_binary + self.op_list_unary
         self.binary_op_len = len(self.op_list_binary)
         self.unary_op_len  = len(self.op_list_unary)

@@ -15,11 +15,11 @@ def normalize(expr: str) -> str:
 
 def train(start_expr, num_gen, num_epoch, train_d, train_t, test_d, test_t, num_fea, primitive_lst):
     variables = [f"x{i}" for i in range(num_fea)]
-    unary_ops = ['sin', 'cos', 'log', 'exp']
-    binary_ops = ['+', '-', '*', '/']
+    unary_ops = ['sin',] # 'cos', 'log', 'exp']
+    binary_ops = ['+', '-', '*',] # '/']
     primitive_lst_op = unary_ops + binary_ops
 
-    def generate_expr(depth=0, max_depth=2):
+    def generate_expr(depth=0, max_depth=4):
         if depth >= max_depth:
             return random.choice(variables)
 
@@ -105,12 +105,18 @@ def train(start_expr, num_gen, num_epoch, train_d, train_t, test_d, test_t, num_
     gp_model.pool.close()
 
 
+import torch
 def training_with_time_limit(max_iters, initial_exprlst, max_gen, max_epoch, dataset_name):
     for i in range(max_iters):
         print('-------------------------turn{}--------------------'.format(i))
-        primitive_lst = ['+', '-', '*', '/', 'sin', 'cos', 'exp', 'log']
-        X, y, num_points, num_fea = get_dataset(dataset_name, seed=32)
+        primitive_lst =  ['+', '-', '*', 'sin'] # ['+', '-', '*', '/', 'sin', 'cos', 'exp', 'log']
+        # X, y, num_points, num_fea = get_dataset(dataset_name, seed=32)
         # X, y, num_points, num_fea = getDLBCL()
+        num_points = 2000
+        num_fea = 1
+        X = torch.linspace(-10, 10, num_points).reshape(-1, 1)
+        y = (torch.sin(X) ** 2 + X ** 5 + X)
+
         for j in range(num_fea):
             primitive_lst.append('x' + str(j))
         slice = int(num_points * 0.75)
